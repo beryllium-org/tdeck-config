@@ -5,6 +5,7 @@ import gc as _gc
 import keypad as _keypad
 import terminalio as _terminalio
 from time import monotonic as _monotonic
+from time import sleep as _sleep
 
 _palette = _displayio.Palette(2)
 _palette[1] = 0xFFFFFF
@@ -115,6 +116,7 @@ class tdeckVT:
         self._hint_t = 0.0
         self._cheat_t = 0.0  # "$P" cheat sheet visible until this time
         self._cheat_on = False
+        self._waking = False  # locked wake fade-in in progress
         self._l1 = None
         self._l2 = None
         self._fpolls = 0  # locked-screen lit/dim poll counter
@@ -199,7 +201,13 @@ class tdeckVT:
 
     def _hint_line(self) -> bytes:
         if not self._conn:
-            return b"Press ENTER to unlock the console"
+            # centered on the help row: the unlock hint stays visible at
+            # the very bottom of the locked console
+            text = "Press Enter To Unlock"
+            pad = (self._chars - 1 - len(text)) // 2
+            if pad < 0:
+                pad = 0
+            return b" " * pad + bytes(text, "utf-8")
         if self._pend:
             return b"$: key  $$=$  a-z=Ctrl  ball->=Tab"
         if _monotonic() < self._cheat_t:
@@ -219,8 +227,12 @@ class tdeckVT:
         if len(bats) < 3:
             bats = (" " * (3 - len(bats))) + bats
         mem = "{}k".format(_gc.mem_free() // 1024)
+        title = "Console Locked"
+        pad = (self._chars - len(title)) // 2
+        if pad < 0:
+            pad = 0
         rows = (
-            b"Console locked, press ENTER to unlock",
+            bytes(" " * pad + title, "utf-8"),
             b"-" * self._chars,
             b" ,-----------,    System",
             b" | BERYLLIUM |    -------",
@@ -255,7 +267,9 @@ class tdeckVT:
         if _monotonic() < self._cheat_t:
             # "$P" cheat sheet: substitution pairs on the status row
             l1 = bytes(_CHEAT_KEYS, "utf-8")
-        else:
+        elif self._conn:
+            # while locked the status row stays empty: no battery, no
+            # mode flags -- the lock screen carries its own readouts
             if self._alt:
                 l1 += b"ALT "
             if self._pend:
@@ -340,9 +354,9 @@ class tdeckVT:
             self._mdy += dy
         elif dx or dy or nx or ny:
             if not self._conn:
-                # locked: ball movement relights the screen
+                # locked: ball movement wakes the screen (fade-in)
                 self._fpolls = 0
-                self._apply_brt()
+                self._waking = True
         if self._conn and not self._gfx:
             if self._pend and (dx or dy or nx or ny):
                 # "$" + ball right = TAB; other ball input cancels the compose
@@ -427,9 +441,9 @@ class tdeckVT:
                         self._alt = not self._alt
                         self._draw_bar(True)
                 else:
-                    # locked: click relights the screen
+                    # locked: click wakes the screen (fade-in)
                     self._fpolls = 0
-                    self._apply_brt()
+                    self._waking = True
             click = self._click.events.get()
 
         # ---- "$" compose timeout
@@ -469,9 +483,9 @@ class tdeckVT:
             if self._conn:
                 self._key(kv, now)
             else:
-                # any key relights the locked screen
+                # any key wakes the locked screen (fade-in)
                 self._fpolls = 0
-                self._apply_brt()
+                self._waking = True
                 if kv == 13 or kv == 10:
                     self.enable()
             # every other key stays swallowed while locked
@@ -544,20 +558,51 @@ class tdeckVT:
         if self._conn:
             self._bat_vstate = -1
             return True
-        # Locked: cardputerVT-style fade -- a short lit window for the
-        # battery readout, then a stepwise dim to dark. Any input
-        # relights (see _rr); only ENTER unlocks.
+        # Locked: a short lit window keeps the battery readout fresh;
+        # after it times out we HOLD the polling thread and fade the
+        # screen out in small steps, Blackberry style. Any input wakes
+        # through _rr (relight + lit window restarts), which releases
+        # the thread back to the normal poll logic.
+        if self._waking:
+            # Blackberry-style blocking fade-in: hold the thread, step
+            # the backlight up 0.025 at a time, keep pumping input so
+            # further keys / ENTER are seen mid-fade.
+            tgt = self._brt / 100.0
+            if tgt > 0.99:
+                tgt = 0.99
+            while _board.DISPLAY.brightness < tgt:
+                _sleep(0.01)
+                b = _board.DISPLAY.brightness + 0.025
+                if b > tgt:
+                    b = tgt
+                _board.DISPLAY.brightness = b
+                self._rr()
+                if self._dead:
+                    return False
+                if self._conn:
+                    return True  # unlocked mid-fade (ENTER)
+            self._waking = False
+            return False
         if self._fpolls < 15:
             self._fpolls += 1
             bat = self.battery
             if bat != self._bat_vstate:
                 self._bat_vstate = bat
                 self._draw_lock()
-        elif _board.DISPLAY.brightness:
-            try:
-                _board.DISPLAY.brightness -= 0.1
-            except:
-                _board.DISPLAY.brightness = 0
+            return False
+        if self._waking:
+            return False  # a wake fade-in is still running
+        while _board.DISPLAY.brightness > 0.0:
+            _sleep(0.01)
+            self._rr()
+            if self._dead:
+                return False
+            if self._conn:
+                return True  # unlocked while fading (ENTER)
+            if self._fpolls < 15 or self._waking:
+                return False  # woke up: back to the lit window / fade-in
+            b = _board.DISPLAY.brightness - 0.025
+            _board.DISPLAY.brightness = b if b > 0.0 else 0.0
         return False
 
     # -------------------------------------------------------------- methods
@@ -586,6 +631,7 @@ class tdeckVT:
         self._terminal.write(_CL)
         _board.DISPLAY.root_group = self._r
         self._conn = True
+        self._waking = False  # an unlock aborts any pending fade-in
         self._apply_brt()
         self._draw_bar(True)
 
@@ -596,7 +642,9 @@ class tdeckVT:
             # never stay in graphics mode without an app driving it
             self.mode(False)
         self._conn = False
-        self._fpolls = 0
+        # locking skips the lit window: the next connected() poll starts
+        # the fade-out right away
+        self._fpolls = 15
         self._in_buf = bytearray()
         self._draw_lock()
         self._draw_bar(True)
