@@ -199,7 +199,7 @@ class tdeckVT:
 
     def _hint_line(self) -> bytes:
         if not self._conn:
-            return b"press ENTER to unlock the console"
+            return b"Press ENTER to unlock the console"
         if self._pend:
             return b"$: key  $$=$  a-z=Ctrl  ball->=Tab"
         if _monotonic() < self._cheat_t:
