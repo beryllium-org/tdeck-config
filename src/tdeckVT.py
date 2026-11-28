@@ -50,10 +50,10 @@ _CHEAT_KEYS = " ".join(k + v for k, v in _COMPOSE.items())
 _CHEAT_L2 = "$$=$  $a-z=^A-Z  $+ball=Tab  $P=show this"
 
 _HINTS = (
-    "roll: arrows  flick: Home/End/1 line",
-    "click the ball for ALT (Ctrl) mode",
-    "hold sym + key for digits/symbols",
-    "hold shift for CAPITAL letters",
+    "Roll: arrows  flick: Home/End/1 line",
+    "Click the ball for ALT (Ctrl) mode",
+    "Hold sym + key for digits/symbols",
+    "Hold shift for CAPITAL letters",
     "$+key: chars  $+P: all substitutions",
     "$$ = $   $c = Ctrl-C (abort)",
 )
