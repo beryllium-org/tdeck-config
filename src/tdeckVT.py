@@ -117,6 +117,8 @@ class tdeckVT:
         self._cheat_t = 0.0  # "$P" cheat sheet visible until this time
         self._cheat_on = False
         self._waking = False  # locked wake fade-in in progress
+        self._lpend = False  # locked: "$" of the unlock combo is held
+        self._lpend_t = 0.0
         self._l1 = None
         self._l2 = None
         self._fpolls = 0  # locked-screen lit/dim poll counter
@@ -203,7 +205,7 @@ class tdeckVT:
         if not self._conn:
             # centered on the help row: the unlock hint stays visible at
             # the very bottom of the locked console
-            text = "Press Enter To Unlock"
+            text = "$ + Space To Unlock"
             pad = (self._chars - 1 - len(text)) // 2
             if pad < 0:
                 pad = 0
@@ -267,9 +269,11 @@ class tdeckVT:
         if _monotonic() < self._cheat_t:
             # "$P" cheat sheet: substitution pairs on the status row
             l1 = bytes(_CHEAT_KEYS, "utf-8")
-        elif self._conn:
-            # while locked the status row stays empty: no battery, no
-            # mode flags -- the lock screen carries its own readouts
+        elif self._conn or self._lpend:
+            # while locked the status row stays empty apart from the
+            # unlock "$" -- the lock screen carries its own readouts
+            if self._lpend:
+                l1 += b"$ "
             if self._alt:
                 l1 += b"ALT "
             if self._pend:
@@ -352,11 +356,7 @@ class tdeckVT:
             # axis acc keeps the sub-step fraction between frames
             self._mdx += dx
             self._mdy += dy
-        elif dx or dy or nx or ny:
-            if not self._conn:
-                # locked: ball movement wakes the screen (fade-in)
-                self._fpolls = 0
-                self._waking = True
+        # locked: ball movement deliberately does NOT wake the screen
         if self._conn and not self._gfx:
             if self._pend and (dx or dy or nx or ny):
                 # "$" + ball right = TAB; other ball input cancels the compose
@@ -451,6 +451,9 @@ class tdeckVT:
             self._pend = False
             self._in_buf += b"$"
             self._draw_bar(True)
+        if self._lpend and now - self._lpend_t > _COMPOSE_T:
+            self._lpend = False
+            self._draw_bar(True)
 
         # ---- "$P" cheat sheet expiry
         cheat = now < self._cheat_t
@@ -486,8 +489,21 @@ class tdeckVT:
                 # any key wakes the locked screen (fade-in)
                 self._fpolls = 0
                 self._waking = True
-                if kv == 13 or kv == 10:
+                ch = chr(kv) if 32 <= kv < 127 else None
+                if ch == "$":
+                    # first half of the unlock combo: hold it, show it
+                    self._lpend = True
+                    self._lpend_t = now
+                    self._draw_bar(True)
+                elif self._lpend and kv == 32 and now - self._lpend_t <= _COMPOSE_T:
+                    # "$" + SPACE in quick succession unlocks
+                    self._lpend = False
+                    self._draw_bar(True)
                     self.enable()
+                elif self._lpend:
+                    # any other key cancels the pending unlock "$"
+                    self._lpend = False
+                    self._draw_bar(True)
             # every other key stays swallowed while locked
 
     # ---------------------------------------------------------- properties
@@ -632,6 +648,7 @@ class tdeckVT:
         _board.DISPLAY.root_group = self._r
         self._conn = True
         self._waking = False  # an unlock aborts any pending fade-in
+        self._lpend = False
         self._apply_brt()
         self._draw_bar(True)
 
@@ -646,6 +663,7 @@ class tdeckVT:
         # the fade-out right away
         self._fpolls = 15
         self._in_buf = bytearray()
+        self._lpend = False
         self._draw_lock()
         self._draw_bar(True)
         self._apply_brt()
