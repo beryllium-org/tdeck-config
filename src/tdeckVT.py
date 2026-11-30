@@ -3,6 +3,7 @@ import countio as _countio
 import displayio as _displayio
 import gc as _gc
 import keypad as _keypad
+import os as _os
 import terminalio as _terminalio
 from time import monotonic as _monotonic
 from time import sleep as _sleep
@@ -122,6 +123,14 @@ class tdeckVT:
         self._l1 = None
         self._l2 = None
         self._fpolls = 0  # locked-screen lit/dim poll counter
+        self._ip_vstate = None  # locked-screen IP refresh tracker
+        try:
+            # bwm lives on the board FS, not in this package; a missing
+            # file means the graphical environment is not installed
+            _os.stat("/Beryllium/bin/bwm.lja")
+            self._bwm = True
+        except OSError:
+            self._bwm = False
 
         self._r = _displayio.Group()
         fw, fh = _terminalio.FONT.get_bounding_box()
@@ -220,6 +229,18 @@ class tdeckVT:
             return b"ALT: a-z=Ctrl  up/down=brightness"
         return bytes(_HINTS[self._hint], "utf-8")
 
+    @property
+    def ip(self):
+        # None when the board has no wifi module or no address yet
+        try:
+            import wifi as _wifi  # type: ignore[import-not-found]
+        except ImportError:
+            return None
+        try:
+            return _wifi.radio.ipv4_address.ipv4_address
+        except (AttributeError, RuntimeError):
+            return None
+
     def _lock_screen(self) -> bytes:
         bat = self.battery
         if bat >= 0:
@@ -233,19 +254,28 @@ class tdeckVT:
         pad = (self._chars - len(title)) // 2
         if pad < 0:
             pad = 0
-        rows = (
-            bytes(" " * pad + title, "utf-8"),
-            b"-" * self._chars,
+        ip = self.ip
+        box = (
             b" ,-----------,    System",
             b" | BERYLLIUM |    -------",
             b" |           |    Battery: " + bytes(bats, "utf-8"),
             b" |           |    Free mem: " + bytes(mem, "utf-8"),
-            b" |           |    Console: tty1",
+            b" |           |    "
+            + (b"IP: " + bytes(ip, "utf-8") if ip is not None else b""),
             b" '-----------'",
             b"",
             b" ball: arrows   click: ALT mode",
             b" $+key: chars   $+a..z: ^A-^Z",
         )
+        rows = (
+            bytes(" " * pad + title, "utf-8"),
+            b"-" * self._chars,
+        ) + box
+        if self._bwm:
+            rows += (
+                b"",
+                b" Run `bwm` for a graphical environment",
+            )
         out = b""
         for row in rows:
             out += row + b"\n\r"
@@ -312,9 +342,12 @@ class tdeckVT:
         if self._pend:
             self._pend = False
             if ch == "P" or ch == "p":
-                # "$P": show the substitution cheat sheet for a while
-                self._cheat_t = _monotonic() + _CHEAT_T
-                self._draw_bar(True)
+                if self._gfx:
+                    self._in_buf += b"\x10"  # $ + P = Ctrl-P in graphics mode
+                else:
+                    # "$P": show the substitution cheat sheet for a while
+                    self._cheat_t = _monotonic() + _CHEAT_T
+                    self._draw_bar(True)
             elif ch and ch in _COMPOSE:
                 self._in_buf += bytes(_COMPOSE[ch], "utf-8")
             elif ch == "$":
@@ -602,8 +635,10 @@ class tdeckVT:
         if self._fpolls < 15:
             self._fpolls += 1
             bat = self.battery
-            if bat != self._bat_vstate:
+            ip = self.ip
+            if bat != self._bat_vstate or ip != self._ip_vstate:
                 self._bat_vstate = bat
+                self._ip_vstate = ip
                 self._draw_lock()
             return False
         if self._waking:
