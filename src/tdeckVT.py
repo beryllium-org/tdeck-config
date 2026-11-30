@@ -123,7 +123,6 @@ class tdeckVT:
         self._l1 = None
         self._l2 = None
         self._fpolls = 0  # locked-screen lit/dim poll counter
-        self._ip_vstate = None  # locked-screen IP refresh tracker
         try:
             # bwm lives on the board FS, not in this package; a missing
             # file means the graphical environment is not installed
@@ -229,18 +228,6 @@ class tdeckVT:
             return b"ALT: a-z=Ctrl  up/down=brightness"
         return bytes(_HINTS[self._hint], "utf-8")
 
-    @property
-    def ip(self):
-        # None when the board has no wifi module or no address yet
-        try:
-            import wifi as _wifi  # type: ignore[import-not-found]
-        except ImportError:
-            return None
-        try:
-            return _wifi.radio.ipv4_address.ipv4_address
-        except (AttributeError, RuntimeError):
-            return None
-
     def _lock_screen(self) -> bytes:
         bat = self.battery
         if bat >= 0:
@@ -254,14 +241,12 @@ class tdeckVT:
         pad = (self._chars - len(title)) // 2
         if pad < 0:
             pad = 0
-        ip = self.ip
         box = (
             b" ,-----------,    System",
-            b" | BERYLLIUM |    -------",
+            b" | 4    9.01 |    -------",
             b" |           |    Battery: " + bytes(bats, "utf-8"),
             b" |           |    Free mem: " + bytes(mem, "utf-8"),
-            b" |           |    "
-            + (b"IP: " + bytes(ip, "utf-8") if ip is not None else b""),
+            b" | BERYLLIUM |",
             b" '-----------'",
             b"",
             b" ball: arrows   click: ALT mode",
@@ -635,10 +620,8 @@ class tdeckVT:
         if self._fpolls < 15:
             self._fpolls += 1
             bat = self.battery
-            ip = self.ip
-            if bat != self._bat_vstate or ip != self._ip_vstate:
+            if bat != self._bat_vstate:
                 self._bat_vstate = bat
-                self._ip_vstate = ip
                 self._draw_lock()
             return False
         if self._waking:
